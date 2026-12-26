@@ -13,7 +13,12 @@ import {
   resolveRecallBoundary,
   resolveRewindBoundary,
 } from '../lib/rewind-core.js';
-import { executeDeleteSession, executePurgeSessions, listCleanupCandidates } from '../lib/delete-core.js';
+import {
+  executeDeleteSession,
+  executePurgeSessions,
+  executeUnarchiveSessions,
+  listCleanupCandidates,
+} from '../lib/delete-core.js';
 import {
   buildImportPrompt,
   executeExportSession,
@@ -277,6 +282,25 @@ describe('delete-core & cleanup center', () => {
       () => executeDeleteSession({}, { sessionId: '../etc/passwd' }),
       (err) => err instanceof SessionKitError && err.status === 400,
     );
+  });
+
+  it('batch-restores (unarchives) selected archived sessions and skips invalid IDs safely', async () => {
+    const unarchived = [];
+    const res = await executeUnarchiveSessions(
+      {
+        workspaceRegistry: {
+          async unarchiveSession(id) {
+            if (id === 'bad-boom') throw new Error('storage error');
+            unarchived.push(id);
+          },
+        },
+      },
+      { sessionIds: ['s-1', 's-2', 's-1', '../evil', 'bad-boom'] },
+    );
+    assert.deepEqual(unarchived, ['s-1', 's-2']);
+    assert.equal(res.restoredCount, 2);
+    assert.equal(res.failedCount, 2);
+    assert.deepEqual(res.restored, ['s-1', 's-2']);
   });
 });
 
@@ -546,7 +570,7 @@ describe('merge-core (cross-workspace multi-session merge)', () => {
 });
 
 describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
-  it('registers all 13 authenticated routes, respects feature flags, and validates locale meta', async () => {
+  it('registers all 14 authenticated routes, respects feature flags, and validates locale meta', async () => {
     assert.ok(Array.isArray(hostInject));
     assert.deepEqual(hostInject, ['sessionQuery']);
 
@@ -570,8 +594,19 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
       logger: { info() {}, warn() {} },
     };
 
-    apply(ctx, { features: { mergeSessions: false } });
+    apply(ctx, { features: { mergeSessions: false, purgeArchived: false } });
     assert.equal(routes.size, Object.keys(ROUTES).length);
+    assert.equal(routes.size, 14);
+    assert.ok(routes.has(ROUTES.UNARCHIVE));
+
+    const unarchiveDisabled = await routes.get(ROUTES.UNARCHIVE).fetch(
+      new Request('http://localhost/api/dsh-session-kit/unarchive', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionIds: ['s-1'] }),
+      }),
+    );
+    assert.equal(unarchiveDisabled.status, 403);
 
     const mergeDisabled = await routes.get(ROUTES.MERGE).fetch(
       new Request('http://localhost/api/dsh-session-kit/merge', {

@@ -11,9 +11,9 @@
 与 DSH 原生右键菜单（置顶、重命名、标记未读、**Fork 分叉**、**复制 Session ID**、归档）完全互补，**不重复任何原生项**，并通过 DSH 官方 `ctx.contextMenus` 原生二级子菜单保持列表极简清爽：
 
 - **会话右键 / 「…」菜单**（仅新增 1 个统一入口）：
-  - `会话工具 ▸`（原生级联二级菜单）：合并会话… / 移动到工作区… / 导出会话… / 导入会话… / 会话详情 / 清理归档与空会话… / 分割线 + **删除会话（红色危险项）**
+  - `会话工具 ▸`（原生级联二级菜单）：合并会话… / 移动到工作区… / 导出会话… / 导入会话… / 会话详情 / 归档与清理中心… / 分割线 + **删除会话（红色危险项）**
 - **工作区右键菜单**：
-  - `会话工具 ▸`：导入会话到此工作区… / 合并会话到此工作区… / 清理归档与空会话…
+  - `会话工具 ▸`：导入会话到此工作区… / 合并会话到此工作区… / 归档与清理中心…
 - **对话消息操作栏**：
   - AI 回复操作栏：**回退到此上下文**
   - 用户消息操作栏：**撤回并编辑**
@@ -31,7 +31,7 @@
 | **导入会话** (`importSession`) | 会话 / 工作区 → 会话工具 | 与导出完全对称：支持拖拽/上传 `.json`（无损结构化备份）或 `.md` 对话文档，也可直接粘贴；跨工作区自动标注绝对路径，支持预填输入框或立即发送，超长自动归档至 `~/.dsh/session-kit/imported/` |
 | **移动到工作区** (`moveSession`) | 会话 → 会话工具 | 跨工作区移动会话（自动 detach + attach） |
 | **会话详情** (`sessionInfo`) | 会话 → 会话工具 | 4 格统计卡片 + 元数据明细（轮次、收发消息、工具数、磁盘占用、来源谱系、日志路径一键复制） |
-| **清理归档与空会话** (`purgeArchived`) | 会话 / 工作区 → 会话工具 | 会话清理中心：按已归档 / 空白会话分栏、按超过 7/30 天筛选、显示预计释放体积、勾选一键批量永久删除 |
+| **归档与清理中心** (`purgeArchived`) | 会话 / 工作区 → 会话工具 | 跨工作区集中查看已归档 / 空白会话：支持关键词搜索、按时间筛选、单条点击直接打开预览、勾选一键批量恢复（取消归档）或批量永久删除 |
 | **永久删除会话** (`deleteSession`) | 会话 → 会话工具（底部红色项） | 停活动 → 清归档/置顶 → 摘工作区 → 清投影缓存 → 删除磁盘日志目录 → 广播移除 |
 
 ### 跨工作区合并会话的文件处理说明
@@ -79,7 +79,7 @@
 
 ## 安全与测试
 
-- 所有 13 个接口全部注册在 DSH 官方共享 `/api` 通道（`ctx.connection.fetch`）下，由宿主统一执行 Host/Origin 信任栅栏与登录态鉴权。
+- 所有 14 个接口全部注册在 DSH 官方共享 `/api` 通道（`ctx.connection.fetch`）下，由宿主统一执行 Host/Origin 信任栅栏与登录态鉴权。
 - 运行全部测试：`npm test`
 
 ---
@@ -99,7 +99,7 @@ It integrates cleanly via DSH's native `ctx.contextMenus` cascading submenus on 
 5. **Import session** (`importSession`) — Drag-and-drop or paste exported `.json` / `.md` sessions into any workspace (draft prefill or send immediately, cross-workspace absolute-path notice, overflow archival).
 6. **Move to workspace** (`moveSession`) — Move sessions cleanly between workspaces.
 7. **Session info** (`sessionInfo`) — Stat tiles + metadata inspector (turns, messages, tool calls, lineage, disk usage, and one-click copy).
-8. **Cleanup Center** (`purgeArchived`) — Batch-delete archived & blank sessions with age filters and reclaimable size display.
+8. **Archive & Cleanup Center** (`purgeArchived`) — Browse, search, open, batch-restore (unarchive), or batch-delete archived & blank sessions across all workspaces with age filters and disk size display.
 9. **Permanent delete** (`deleteSession`) — Cleanly stop, detach, purge cache, and remove on-disk logs.
 
 ### License
