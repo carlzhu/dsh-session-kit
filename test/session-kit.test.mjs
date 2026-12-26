@@ -213,6 +213,20 @@ describe('rewind-core & recallPrompt', () => {
     assert.equal(r1.isFirstTurn, true);
     assert.equal(r1.sessionId, 'fresh-ws-1');
     assert.equal(r1.promptText, 'Inspect `src/auth.ts`');
+
+    // Fallback: if sessionController.create fails on Turn 1, recall still returns workspaceId + promptText cleanly
+    const r1Fallback = await executeRecallPrompt(
+      {
+        sessionQuery: { async observeSession() { return makeObs(); } },
+        sessionController: { async create() { throw new Error('temporary host error'); } },
+        workspaceRegistry: { list: () => [{ id: 'ws-1', sessionIds: ['session-orig'] }] },
+      },
+      { sessionId: 'session-orig', messageId: 'u-1' },
+    );
+    assert.equal(r1Fallback.isFirstTurn, true);
+    assert.equal(r1Fallback.sessionId, null);
+    assert.equal(r1Fallback.workspaceId, 'ws-1');
+    assert.equal(r1Fallback.promptText, 'Inspect `src/auth.ts`');
   });
 });
 
@@ -641,23 +655,54 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
 
     const routes = new Map();
     const cleanups = [];
-    const ctx = {
-      sessionQuery: { async observeSession() { throw new Error('x'); } },
+    const services = {
+      sessionQuery: {
+        async observeSession() { throw new Error('boom internal'); },
+        async listSessions() { return []; },
+      },
       connection: {
         fetch: {
           register(r) { routes.set(r.path, r); return () => routes.delete(r.path); },
         },
       },
-      get(k) { return this[k]; },
-      inject(deps, fn) { if (deps.includes('connection')) fn(this); },
-      effect(fn) { cleanups.push(fn()); },
       logger: { info() {}, warn() {} },
     };
+
+    // Strict Cordis v4 Context proxy: throws "cannot get property <p> without inject"
+    // on ANY direct property read not in `allowed` (catching bugs like `ctx.root`!).
+    const allowedHostProps = new Set(['sessionQuery', 'get', 'inject', 'effect', 'emit', 'parallel', 'on']);
+    const rawHostCtx = {
+      sessionQuery: services.sessionQuery,
+      get(k) { return services[k]; },
+      inject(deps, fn) { if (deps.includes('connection')) fn(ctx); },
+      effect(fn) { cleanups.push(fn()); },
+      emit() {},
+      parallel: async () => {},
+    };
+    const ctx = new Proxy(rawHostCtx, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'symbol' || allowedHostProps.has(prop)) return Reflect.get(target, prop, receiver);
+        throw new Error(`cannot get property "${String(prop)}" without inject`);
+      },
+    });
 
     apply(ctx, { features: { mergeSessions: false, purgeArchived: false } });
     assert.equal(routes.size, Object.keys(ROUTES).length);
     assert.equal(routes.size, 14);
     assert.ok(routes.has(ROUTES.UNARCHIVE));
+
+    // Verify unexpected host errors return sanitized internal error (not raw proxy/internal crash)
+    const recallErr = await routes.get(ROUTES.RECALL).fetch(
+      new Request('http://localhost/api/dsh-session-kit/recall', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 's1', messageId: 'u1' }),
+      }),
+    );
+    assert.equal(recallErr.status, 500);
+    const recallErrBody = await recallErr.json();
+    assert.equal(recallErrBody.ok, false);
+    assert.ok(!String(recallErrBody.error?.message || '').includes('cannot get property'));
 
     const unarchiveDisabled = await routes.get(ROUTES.UNARCHIVE).fetch(
       new Request('http://localhost/api/dsh-session-kit/unarchive', {
@@ -781,7 +826,7 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
     const removedEvents = [];
     let refreshCount = 0;
 
-    const mockCtx = {
+    const clientServices = {
       slots: {
         inject(name, factory) {
           for (const entry of factory()) {
@@ -831,10 +876,20 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
           },
         },
       },
-      inject(deps, fn) { if (deps.includes('contextMenus')) fn(this); },
-      get(k) { return this[k]; },
+    };
+    const allowedClientProps = new Set(['slots', 'get', 'inject', 'effect']);
+    const rawClientCtx = {
+      slots: clientServices.slots,
+      inject(deps, fn) { if (deps.includes('contextMenus')) fn(mockCtx); },
+      get(k) { return clientServices[k]; },
       effect(fn) { fn(); },
     };
+    const mockCtx = new Proxy(rawClientCtx, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'symbol' || allowedClientProps.has(prop)) return Reflect.get(target, prop, receiver);
+        throw new Error(`cannot get property "${String(prop)}" without inject`);
+      },
+    });
 
     loadedModule.apply(mockCtx);
     assert.deepEqual(
@@ -889,9 +944,10 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
     ]);
 
     // Deleting a session immediately removes parent + cascaded subagent & refreshes sidebar list without restart
+    const beforeDelRefresh = refreshCount;
     const delResult = await modalInjected.performDelete('s-del', (k) => dicts.en[k]);
     assert.equal(delResult.ok, true);
     assert.deepEqual(removedEvents, ['s-del', 'sub-1']);
-    assert.equal(refreshCount, 1);
+    assert.equal(refreshCount, beforeDelRefresh + 1);
   });
 });
