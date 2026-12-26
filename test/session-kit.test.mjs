@@ -738,6 +738,15 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
         },
       },
       fetch: async (url) => {
+        if (url === 'api/dsh-session-kit/delete') {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { ok: true, value: { sessionId: 's-del', deleted: true, cascadedSubagentIds: ['sub-1'] } };
+            },
+          };
+        }
         if (url === 'api/dsh-session-kit/recall') {
           return {
             ok: true,
@@ -768,6 +777,9 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
     const iconKeys = [];
     const menuProviders = new Map();
     let recallInjected = null;
+    let modalInjected = null;
+    const removedEvents = [];
+    let refreshCount = 0;
 
     const mockCtx = {
       slots: {
@@ -778,6 +790,7 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
             } else {
               slotIds.push(`${name}:${entry.meta.id}`);
               if (entry.meta.id === 'recall-prompt') recallInjected = entry.meta.inject();
+              if (entry.meta.id === 'dsh-session-kit-modal') modalInjected = entry.meta.inject();
             }
           }
         },
@@ -805,7 +818,11 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
         openSession(id) { order.push(`open:${id}`); },
         async archiveSession(id) { order.push(`archive:${id}`); },
       },
-      sessions: { binding: (id) => ({ id }) },
+      sessions: {
+        binding: (id) => ({ id }),
+        handleSessionRemoved(id) { removedEvents.push(id); },
+        async refresh() { refreshCount += 1; },
+      },
       conversation: {
         input: {
           requestDraftInitialization(binding, opts) {
@@ -870,5 +887,11 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
       'draft:session-recalled:edited prompt',
       'archive:session-orig',
     ]);
+
+    // Deleting a session immediately removes parent + cascaded subagent & refreshes sidebar list without restart
+    const delResult = await modalInjected.performDelete('s-del', (k) => dicts.en[k]);
+    assert.equal(delResult.ok, true);
+    assert.deepEqual(removedEvents, ['s-del', 'sub-1']);
+    assert.equal(refreshCount, 1);
   });
 });
