@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-kit",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Bilingual (EN/ZH) session management toolkit for DeepSeek Harness: in-place reply rewind, prompt recall & edit, cross-workspace multi-session merge, export/import (Markdown & JSON), move workspace, session inspector, permanent delete & archived/blank cleanup.",
   "type": "module",
   "license": "MIT",

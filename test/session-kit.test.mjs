@@ -749,9 +749,9 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
       'session-kit.root',
     ]);
 
-    // Native cascading context menus (no duplicate items, clean submenu + top-level delete)
+    // Native cascading context menus (single cohesive submenu per target, zero clutter)
     assert.ok(menuProviders.has('session-kit.session.tools'));
-    assert.ok(menuProviders.has('session-kit.session.delete'));
+    assert.equal(menuProviders.has('session-kit.session.delete'), false);
     assert.ok(menuProviders.has('session-kit.workspace.tools'));
 
     const sessionTools = menuProviders.get('session-kit.session.tools').resolve({ sessionId: 's1', displayTitle: 'Demo' });
@@ -759,13 +759,11 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
     assert.equal(sessionTools[0].separatorBefore, true);
     assert.deepEqual(
       Array.from(sessionTools[0].children, (c) => c.id),
-      ['merge', 'move', 'export', 'import', 'info', 'cleanup'],
+      ['merge', 'move', 'export', 'import', 'info', 'cleanup', 'delete'],
     );
-
-    const sessionDelete = menuProviders.get('session-kit.session.delete').resolve({ sessionId: 's1', displayTitle: 'Demo' });
-    assert.equal(sessionDelete.length, 1);
-    assert.equal(sessionDelete[0].danger, true);
-    assert.equal(sessionDelete[0].afterContent, true);
+    const deleteChild = sessionTools[0].children.find((c) => c.id === 'delete');
+    assert.equal(deleteChild.danger, true);
+    assert.equal(deleteChild.separatorBefore, true);
 
     const wsTools = menuProviders.get('session-kit.workspace.tools').resolve({ workspaceId: 'ws-1' });
     assert.equal(wsTools.length, 1);
