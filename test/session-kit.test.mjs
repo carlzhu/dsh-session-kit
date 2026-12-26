@@ -358,6 +358,61 @@ describe('delete-core & cleanup center', () => {
     }
   });
 
+  it('evicts live in-memory agent & session from Host registries so deleted sessions never bounce into Ungrouped', async () => {
+    const events = [];
+    const liveSessionStore = new Map();
+    const liveAgentStore = new Map();
+    const liveSession = {
+      header: { id: 'sess-live', origin: 'normal' },
+      data: { async close() { events.push('data.close'); } },
+    };
+    const liveAgent = {
+      id: 'sess-live',
+      cancel() { events.push('agent.cancel'); },
+      scope: { dispose() { events.push('agent.scope.dispose'); } },
+    };
+    liveSessionStore.set('sess-live', {
+      id: 'sess-live',
+      session: liveSession,
+      detach() { liveSessionStore.delete('sess-live'); events.push('session.detach'); },
+    });
+    liveAgentStore.set('sess-live', {
+      id: 'sess-live',
+      agent: liveAgent,
+      detach() { liveAgentStore.delete('sess-live'); events.push('agent.detach'); },
+    });
+
+    const res = await executeDeleteSession(
+      {
+        sessions: {
+          get: (id) => liveSessionStore.get(id)?.session,
+          store: liveSessionStore,
+        },
+        agents: {
+          get: (id) => liveAgentStore.get(id)?.agent,
+          store: liveAgentStore,
+        },
+        workspaceRegistry: {
+          async unarchiveSession() {},
+          async unpinSession() {},
+          list: () => [{ id: 'ws-1', sessionIds: ['sess-live'], async detachSession() { events.push('ws.detach'); } }],
+        },
+        emit: (ev, id) => events.push(`${ev}:${id}`),
+        stopSettleMs: 0,
+      },
+      { sessionId: 'sess-live' },
+    );
+
+    assert.equal(res.deleted, true);
+    assert.equal(liveSessionStore.has('sess-live'), false);
+    assert.equal(liveAgentStore.has('sess-live'), false);
+    assert.ok(events.includes('agent.scope.dispose'));
+    assert.ok(events.includes('agent.detach'));
+    assert.ok(events.includes('data.close'));
+    assert.ok(events.includes('session.detach'));
+    assert.ok(events.includes('ws.detach'));
+  });
+
   it('batch-restores (unarchives) selected archived sessions and skips invalid IDs safely', async () => {
     const unarchived = [];
     const res = await executeUnarchiveSessions(
