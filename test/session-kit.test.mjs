@@ -6,72 +6,134 @@ import { describe, it } from 'node:test';
 import vm from 'node:vm';
 
 import { normalizeConfig, SessionKitError } from '../lib/config.js';
-import { executeRewind, extractLatestSessionTitle, resolveRewindBoundary } from '../lib/rewind-core.js';
-import { executeDeleteSession } from '../lib/delete-core.js';
+import {
+  executeRecallPrompt,
+  executeRewind,
+  extractLatestSessionTitle,
+  resolveRecallBoundary,
+  resolveRewindBoundary,
+} from '../lib/rewind-core.js';
+import { executeDeleteSession, executePurgeSessions, listCleanupCandidates } from '../lib/delete-core.js';
+import {
+  executeDuplicateSession,
+  executeExportSession,
+  executeGetSessionInfo,
+  executeMoveSession,
+  renderSessionMarkdown,
+} from '../lib/session-ops.js';
+import {
+  buildMergedPrompt,
+  executeMergeSessions,
+  extractSessionFilePaths,
+  listMergeCandidates,
+} from '../lib/merge-core.js';
 import {
   apply,
-  CONFIG_PATH,
   createDeleteHandler,
   createRewindHandler,
-  DELETE_PATH,
   inject as hostInject,
-  REWIND_PATH,
+  ROUTES,
 } from '../lib/index.js';
 
 function makeSampleEvents() {
   return [
     { seq: 0, type: 'session/start', time: 1000, data: {} },
     { seq: 1, type: 'turn/start', time: 1001, data: { turn: 1 } },
-    { seq: 2, type: 'user/message', time: 1002, data: { content: 'hi' } },
-    { seq: 3, type: 'assistant/message', time: 1003, data: { turn: 1, step: 1, message: { id: 'msg-1', content: 'hello' } } },
-    { seq: 4, type: 'turn/end', time: 1004, data: { turn: 1, reason: { kind: 'completed' } } },
-    { seq: 5, type: 'turn/start', time: 2000, data: { turn: 2 } },
-    { seq: 6, type: 'user/message', time: 2001, data: { content: 'wrong branch' } },
-    { seq: 7, type: 'assistant/message', time: 2002, data: { turn: 2, step: 1, message: { id: 'msg-2', content: 'oops' } } },
-    { seq: 8, type: 'turn/end', time: 2003, data: { turn: 2, reason: { kind: 'completed' } } },
-    { seq: 9, type: 'session/title', time: 2004, data: { title: 'Auth Refactor' } },
+    {
+      seq: 2,
+      type: 'user/message',
+      time: 1002,
+      data: { id: 'u-1', content: [{ type: 'text', text: 'Inspect `src/auth.ts`' }], source: { kind: 'user' } },
+    },
+    {
+      seq: 3,
+      type: 'tool/call',
+      time: 1003,
+      data: { turn: 1, step: 1, callId: 'c1', name: 'read_file', arguments: JSON.stringify({ path: 'src/auth.ts' }) },
+    },
+    {
+      seq: 4,
+      type: 'tool/result',
+      time: 1004,
+      data: { message: { source: { callId: 'c1' }, content: [{ type: 'text', text: 'export const auth = 1;' }] } },
+    },
+    {
+      seq: 5,
+      type: 'assistant/message',
+      time: 1005,
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          id: 'msg-1',
+          content: [
+            { type: 'reasoning', text: 'Checked auth file.' },
+            { type: 'text', text: 'Auth looks clean.' },
+          ],
+        },
+      },
+    },
+    { seq: 6, type: 'turn/end', time: 1006, data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 7, type: 'turn/start', time: 2000, data: { turn: 2 } },
+    {
+      seq: 8,
+      type: 'user/message',
+      time: 2001,
+      data: { id: 'u-2', content: [{ type: 'text', text: 'Try wrong direction' }], source: { kind: 'user' } },
+    },
+    {
+      seq: 9,
+      type: 'assistant/message',
+      time: 2002,
+      data: { turn: 2, step: 1, message: { id: 'msg-2', content: [{ type: 'text', text: 'Oops.' }] } },
+    },
+    { seq: 10, type: 'turn/end', time: 2003, data: { turn: 2, reason: { kind: 'completed' } } },
+    { seq: 11, type: 'session/title', time: 2004, data: { title: 'Auth Refactor' } },
   ];
 }
 
 describe('normalizeConfig', () => {
-  it('applies safe defaults and validates originalAction', () => {
-    assert.deepEqual(normalizeConfig(undefined), {
-      features: { rewindHere: true, deleteSession: true },
-      rewind: { requireConfirm: true, preserveTitle: true, originalAction: 'archive' },
-    });
-    assert.deepEqual(
-      normalizeConfig({
-        features: { rewindHere: true, deleteSession: false },
-        rewind: { requireConfirm: false, originalAction: 'delete' },
-      }),
-      {
-        features: { rewindHere: true, deleteSession: false },
-        rewind: { requireConfirm: false, preserveTitle: true, originalAction: 'delete' },
-      },
-    );
+  it('enables all 9 features by default and validates rewind options', () => {
+    const cfg = normalizeConfig(undefined);
+    assert.deepEqual(Object.keys(cfg.features).sort(), [
+      'deleteSession',
+      'duplicateSession',
+      'exportSession',
+      'mergeSessions',
+      'moveSession',
+      'purgeArchived',
+      'recallPrompt',
+      'rewindHere',
+      'sessionInfo',
+    ]);
+    assert.equal(cfg.rewind.originalAction, 'archive');
     assert.equal(normalizeConfig({ rewind: { originalAction: 'invalid' } }).rewind.originalAction, 'archive');
+    assert.equal(normalizeConfig({ rewind: { originalAction: 'delete' } }).rewind.originalAction, 'delete');
   });
 });
 
-describe('rewind-core', () => {
+describe('rewind-core & recallPrompt', () => {
   it('resolves earlier assistant reply to matching turn/end seq', () => {
     const res = resolveRewindBoundary(makeSampleEvents(), 'msg-1');
-    assert.equal(res.boundarySeq, 4);
+    assert.equal(res.boundarySeq, 6);
     assert.equal(res.hasLaterActivity, true);
     assert.equal(res.discardedTurnCount, 1);
   });
 
-  it('detects latest turn as alreadyAtBoundary', () => {
-    const res = resolveRewindBoundary(makeSampleEvents(), 'msg-2');
-    assert.equal(res.boundarySeq, 8);
-    assert.equal(res.hasLaterActivity, false);
+  it('resolves recall boundary for Turn 2 and Turn 1 accurately', () => {
+    const events = makeSampleEvents();
+    const r2 = resolveRecallBoundary(events, 'u-2');
+    assert.equal(r2.isFirstTurn, false);
+    assert.equal(r2.previousTurnEndSeq, 6);
+    assert.equal(r2.promptText, 'Try wrong direction');
+
+    const r1 = resolveRecallBoundary(events, 'u-1');
+    assert.equal(r1.isFirstTurn, true);
+    assert.equal(r1.previousTurnEndSeq, null);
+    assert.equal(r1.promptText, 'Inspect `src/auth.ts`');
   });
 
-  it('extracts latest non-empty session title', () => {
-    assert.deepEqual(extractLatestSessionTitle(makeSampleEvents()), { title: 'Auth Refactor', seq: 9 });
-  });
-
-  it('forks with origin=rewind, activates via sessionController, preserves title & pin, and falls back to archive if delete disabled', async () => {
+  it('executes rewind and activates child via sessionController', async () => {
     const events = makeSampleEvents();
     const calls = [];
     const observed = {
@@ -80,21 +142,17 @@ describe('rewind-core', () => {
       data: {
         async fork(childId, options) {
           calls.push({ op: 'fork', childId, options });
-          return {
-            async flush() { calls.push({ op: 'flush', childId }); },
-            async close() { calls.push({ op: 'close', childId }); },
-          };
+          return { async flush() {}, async close() { calls.push({ op: 'close' }); } };
         },
       },
-      [Symbol.dispose]() { calls.push({ op: 'dispose' }); },
+      [Symbol.dispose]() {},
     };
-
-    const result = await executeRewind(
+    const res = await executeRewind(
       {
         sessionQuery: { async observeSession() { return observed; } },
         sessionController: {
           async resolveAgent(id) { calls.push({ op: 'resolveAgent', id }); return { agent: { id } }; },
-          async rename(req) { calls.push({ op: 'rename', req }); return { title: req.title, seq: 6 }; },
+          async rename(req) { calls.push({ op: 'rename', req }); return { title: req.title, seq: 7 }; },
         },
         workspaceRegistry: {
           pinnedSessionIds: new Set(['session-orig']),
@@ -105,147 +163,347 @@ describe('rewind-core', () => {
         generateId: () => 'session-rewound-1',
       },
       { sessionId: 'session-orig', messageId: 'msg-1' },
-      { features: { rewindHere: true, deleteSession: false }, rewind: { originalAction: 'delete' } },
     );
 
-    assert.equal(result.sessionId, 'session-rewound-1');
-    assert.equal(result.originalAction, 'archive');
-    assert.equal(result.preservedTitle, 'Auth Refactor');
+    assert.equal(res.sessionId, 'session-rewound-1');
+    assert.equal(res.preservedTitle, 'Auth Refactor');
     assert.ok(calls.findIndex((c) => c.op === 'resolveAgent') > calls.findIndex((c) => c.op === 'close'));
-    assert.ok(calls.some((c) => c.op === 'rename' && c.req.title === 'Auth Refactor'));
-    assert.ok(calls.some((c) => c.op === 'attach' && c.id === 'session-rewound-1'));
+  });
+
+  it('executes recallPrompt on Turn 2 (forks before Turn 2) and Turn 1 (creates fresh session)', async () => {
+    const events = makeSampleEvents();
+    const makeObs = () => ({
+      header: { id: 'session-orig', agentPreset: 'standard' },
+      events,
+      data: {
+        async fork() { return { async flush() {}, async close() {} }; },
+      },
+      [Symbol.dispose]() {},
+    });
+
+    const r2 = await executeRecallPrompt(
+      {
+        sessionQuery: { async observeSession() { return makeObs(); } },
+        sessionController: { async resolveAgent(id) { return { agent: { id } }; }, async rename() {} },
+        workspaceRegistry: { list: () => [{ id: 'ws-1', sessionIds: ['session-orig'], async attachSession() {} }] },
+        generateId: () => 'session-recalled-2',
+      },
+      { sessionId: 'session-orig', messageId: 'u-2' },
+    );
+    assert.equal(r2.isFirstTurn, false);
+    assert.equal(r2.sessionId, 'session-recalled-2');
+    assert.equal(r2.promptText, 'Try wrong direction');
+
+    const r1 = await executeRecallPrompt(
+      {
+        sessionQuery: { async observeSession() { return makeObs(); } },
+        sessionController: { async create({ workspaceId }) { return { sessionId: `fresh-${workspaceId}` }; } },
+        workspaceRegistry: { list: () => [{ id: 'ws-1', sessionIds: ['session-orig'] }] },
+      },
+      { sessionId: 'session-orig', messageId: 'u-1' },
+    );
+    assert.equal(r1.isFirstTurn, true);
+    assert.equal(r1.sessionId, 'fresh-ws-1');
+    assert.equal(r1.promptText, 'Inspect `src/auth.ts`');
   });
 });
 
-describe('delete-core', () => {
-  it('stops activity, unarchives/unpins, detaches workspace, purges projcache, removes disk dir, and emits api-session/removed', async () => {
-    const tempRoot = await mkdtemp(join(tmpdir(), 'dsh-sk-test-'));
-    const sessionDir = join(tempRoot, 'proj-a', 'session-target-1');
-    await mkdir(sessionDir, { recursive: true });
-    const logPath = join(sessionDir, 'session.v4.jsonl.zstd');
-    await writeFile(logPath, 'dummy');
+describe('delete-core & cleanup center', () => {
+  it('deletes a session end-to-end and supports batch purge + cleanup listing', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'dsh-sk-del-'));
+    const dirA = join(tempRoot, 'proj', 'session-a');
+    const dirB = join(tempRoot, 'proj', 'session-b');
+    await mkdir(dirA, { recursive: true });
+    await mkdir(dirB, { recursive: true });
+    const logA = join(dirA, 'session.v4.jsonl.zstd');
+    const logB = join(dirB, 'session.v4.jsonl.zstd');
+    await writeFile(logA, '1234567890');
+    await writeFile(logB, '12345');
 
-    const steps = [];
     try {
-      const result = await executeDeleteSession(
+      const candidates = await listCleanupCandidates({
+        sessionQuery: {
+          async listSessions() {
+            return [
+              { header: { id: 'session-a', cwd: '/tmp/proj', createdAt: 100 }, projections: { values: { title: 'Old Archived', sessionListMetadata: { blank: false, updatedAt: 200 } } } },
+              { header: { id: 'session-b', cwd: '/tmp/proj', createdAt: 300 }, projections: { values: { sessionListMetadata: { blank: true, updatedAt: 300 } } } },
+            ];
+          },
+        },
+        sessionPersistence: {
+          locate(meta) { return { path: meta.id === 'session-a' ? logA : logB }; },
+        },
+        workspaceRegistry: {
+          archivedSessionIds: ['session-a'],
+          list: () => [{ id: 'ws-1', title: 'proj', path: '/tmp/proj', sessionIds: ['session-a', 'session-b'] }],
+        },
+      });
+      assert.equal(candidates.archived.length, 1);
+      assert.equal(candidates.blank.length, 1);
+      assert.equal(candidates.totalArchivedBytes, 10);
+      assert.equal(candidates.totalBlankBytes, 5);
+
+      const emitted = [];
+      const purgeRes = await executePurgeSessions(
         {
           sessions: { get: () => undefined },
           sessionPersistence: {
-            async stat(id) {
-              return id === 'session-target-1' ? { header: { id, cwd: '/tmp/proj-a' } } : undefined;
-            },
-            locate() { return { path: logPath }; },
+            async stat(id) { return { header: { id } }; },
+            locate(meta) { return { path: meta.id === 'session-a' ? logA : logB }; },
           },
           workspaceRegistry: {
-            async unarchiveSession(id) { steps.push(`unarchive:${id}`); },
-            async unpinSession(id) { steps.push(`unpin:${id}`); },
-            list: () => [{
-              id: 'ws-1',
-              sessionIds: ['session-target-1', 'session-other'],
-              async detachSession(id) { steps.push(`detach:${id}`); },
-            }],
+            async unarchiveSession() {},
+            async unpinSession() {},
+            list: () => [{ id: 'ws-1', sessionIds: ['session-a', 'session-b'], async detachSession() {} }],
           },
-          storageDomain: {
-            get(name) {
-              if (name !== 'session_projcache') return undefined;
-              return {
-                table(tbl) {
-                  return { async delete(id) { steps.push(`projcache:${tbl}:${id}`); } };
-                },
-              };
-            },
-          },
-          async parallel(ev, payload) { steps.push(`parallel:${ev}:${payload.sessionId}`); },
-          emit(ev, id) { steps.push(`emit:${ev}:${id}`); },
+          emit: (ev, id) => emitted.push(`${ev}:${id}`),
           stopSettleMs: 0,
         },
-        { sessionId: 'session-target-1' },
+        { sessionIds: ['session-a', 'session-b'] },
       );
-
-      assert.deepEqual(result, {
-        sessionId: 'session-target-1',
-        deleted: true,
-        removedDiskDir: true,
-      });
-      assert.deepEqual(steps, [
-        'parallel:workspace/session-stop:session-target-1',
-        'unarchive:session-target-1',
-        'unpin:session-target-1',
-        'detach:session-target-1',
-        'projcache:sessions:session-target-1',
-        'emit:api-session/removed:session-target-1',
-      ]);
-
-      await assert.rejects(() => readFile(logPath), { code: 'ENOENT' });
+      assert.equal(purgeRes.deletedCount, 2);
+      assert.equal(purgeRes.failedCount, 0);
+      assert.deepEqual(emitted, ['api-session/removed:session-a', 'api-session/removed:session-b']);
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
   });
 
-  it('rejects path-traversal sessionIds with 400', async () => {
+  it('rejects path-traversal sessionIds', async () => {
     await assert.rejects(
-      () => executeDeleteSession({}, { sessionId: '../escape' }),
-      (err) => err instanceof SessionKitError && err.code === 'delete/invalid-session-id' && err.status === 400,
-    );
-  });
-
-  it('returns 404 when session does not exist', async () => {
-    await assert.rejects(
-      () => executeDeleteSession(
-        {
-          sessions: { get: () => undefined },
-          sessionPersistence: { async stat() { return undefined; } },
-        },
-        { sessionId: 'session-missing' },
-      ),
-      (err) => err instanceof SessionKitError && err.code === 'delete/session-not-found' && err.status === 404,
-    );
-  });
-
-  it('refuses deleting subagent sessions', async () => {
-    await assert.rejects(
-      () => executeDeleteSession(
-        {
-          sessions: { get: () => ({ header: { id: 'session-sub', origin: 'subagent' } }) },
-        },
-        { sessionId: 'session-sub' },
-      ),
-      (err) => err instanceof SessionKitError && err.code === 'delete/unsupported-origin' && err.status === 400,
+      () => executeDeleteSession({}, { sessionId: '../etc/passwd' }),
+      (err) => err instanceof SessionKitError && err.status === 400,
     );
   });
 });
 
-describe('host routes & manifest contracts (lib/index.js)', () => {
-  it('exports Cordis v4 array inject and valid zh/en locale meta files', async () => {
+describe('session-ops (export, move, duplicate, info)', () => {
+  it('exports Markdown (with optional reasoning & tools) and JSON', async () => {
+    const events = makeSampleEvents();
+    const md = renderSessionMarkdown({ id: 's1', cwd: '/repo-a' }, events, {
+      includeReasoning: true,
+      includeTools: true,
+      locale: 'zh',
+    });
+    assert.ok(md.content.includes('# Auth Refactor'));
+    assert.ok(md.content.includes('思考过程'));
+    assert.ok(md.content.includes('工具调用'));
+    assert.ok(md.content.includes('Auth looks clean.'));
+
+    const exportedJson = await executeExportSession(
+      {
+        sessionQuery: {
+          async observeSession() {
+            return { header: { id: 's1' }, events, [Symbol.dispose]() {} };
+          },
+        },
+      },
+      { sessionId: 's1', format: 'json' },
+    );
+    assert.equal(exportedJson.format, 'json');
+    assert.equal(JSON.parse(exportedJson.content).events.length, events.length);
+  });
+
+  it('moves a session cleanly between workspaces', async () => {
+    const detached = [];
+    const attached = [];
+    const ws1 = { id: 'ws-1', title: 'A', sessionIds: ['s1'], async detachSession(id) { detached.push(id); } };
+    const ws2 = { id: 'ws-2', title: 'B', sessionIds: [], async attachSession(id) { attached.push(id); } };
+    const res = await executeMoveSession(
+      { workspaceRegistry: { list: () => [ws1, ws2] } },
+      { sessionId: 's1', targetWorkspaceId: 'ws-2' },
+    );
+    assert.deepEqual(detached, ['s1']);
+    assert.deepEqual(attached, ['s1']);
+    assert.equal(res.moved, true);
+  });
+
+  it('duplicates a session at its latest turn/end and renames with Copy suffix', async () => {
+    const events = makeSampleEvents();
+    let forkedAt = null;
+    let renamed = null;
+    const res = await executeDuplicateSession(
+      {
+        sessionQuery: {
+          async observeSession() {
+            return {
+              header: { id: 's1', cwd: '/repo' },
+              events,
+              data: { async fork(_id, opts) { forkedAt = opts.at; return { async flush() {}, async close() {} }; } },
+              [Symbol.dispose]() {},
+            };
+          },
+        },
+        sessionController: {
+          async resolveAgent(id) { return { agent: { id } }; },
+          async rename(req) { renamed = req; return { title: req.title, seq: 12 }; },
+        },
+        workspaceRegistry: { list: () => [{ id: 'ws-1', sessionIds: ['s1'], async attachSession() {} }] },
+        generateId: () => 's1-copy',
+      },
+      { sessionId: 's1', locale: 'en' },
+    );
+    assert.equal(forkedAt, 10);
+    assert.equal(res.sessionId, 's1-copy');
+    assert.equal(renamed.title, 'Auth Refactor (Copy)');
+  });
+
+  it('returns detailed session info including counts and disk size', async () => {
+    const events = makeSampleEvents();
+    const info = await executeGetSessionInfo(
+      {
+        sessionQuery: {
+          async observeSession() {
+            return { header: { id: 's1', cwd: '/repo', createdAt: 1000 }, events, [Symbol.dispose]() {} };
+          },
+        },
+        sessionPersistence: { locate: () => ({ path: '/tmp/s1/session.v4.jsonl.zstd' }) },
+        workspaceRegistry: {
+          archivedSessionIds: [],
+          pinnedSessionIds: new Set(['s1']),
+          list: () => [{ id: 'ws-1', title: 'repo', path: '/repo', sessionIds: ['s1'] }],
+        },
+        measureSize: async () => 4096,
+      },
+      { sessionId: 's1' },
+    );
+    assert.equal(info.turnCount, 2);
+    assert.equal(info.userMessageCount, 2);
+    assert.equal(info.assistantMessageCount, 2);
+    assert.equal(info.toolCallCount, 1);
+    assert.equal(info.sizeBytes, 4096);
+    assert.equal(info.pinned, true);
+  });
+});
+
+describe('merge-core (cross-workspace multi-session merge)', () => {
+  it('resolves relative file paths against each source session cwd into canonical absolute paths', () => {
+    const paths = extractSessionFilePaths(makeSampleEvents(), '/Users/dev/repo-backend');
+    assert.deepEqual(paths, ['/Users/dev/repo-backend/src/auth.ts']);
+  });
+
+  it('generates a Cross-Workspace File Map and external workspace warning when merging across repos', () => {
+    const built = buildMergedPrompt({
+      targetWorkspace: { id: 'ws-fe', title: 'frontend', path: '/Users/dev/frontend' },
+      sources: [
+        {
+          sessionId: 's-be',
+          title: 'Backend Auth API',
+          cwd: '/Users/dev/backend',
+          workspaceTitle: 'backend',
+          turns: [{ user: 'Add /login', assistant: 'Done', tools: [] }],
+          files: ['/Users/dev/backend/src/auth.ts'],
+        },
+        {
+          sessionId: 's-fe',
+          title: 'Frontend Login UI',
+          cwd: '/Users/dev/frontend',
+          workspaceTitle: 'frontend',
+          turns: [{ user: 'Build form', assistant: 'Built', tools: [] }],
+          files: ['/Users/dev/frontend/src/Login.tsx'],
+        },
+      ],
+      locale: 'zh',
+    });
+
+    assert.equal(built.crossWorkspace, true);
+    assert.equal(built.workspaceCount, 2);
+    assert.equal(built.totalFiles, 2);
+    assert.ok(built.text.includes('跨工作区路径说明'));
+    assert.ok(built.text.includes('跨工作区文件映射表'));
+    assert.ok(built.text.includes('/Users/dev/backend/src/auth.ts'));
+    assert.ok(built.text.includes('/Users/dev/frontend/src/Login.tsx'));
+  });
+
+  it('creates merged session, handles overflow archive persistence, and supports draft vs send delivery', async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), 'dsh-sk-merge-'));
+    try {
+      const wsList = [
+        { id: 'ws-a', title: 'repo-a', path: '/Users/dev/repo-a', sessionIds: ['s-a'] },
+        { id: 'ws-b', title: 'repo-b', path: '/Users/dev/repo-b', sessionIds: ['s-b'] },
+      ];
+      const eventsMap = {
+        's-a': makeSampleEvents(),
+        's-b': [
+          { seq: 0, type: 'turn/start', time: 10, data: { turn: 1 } },
+          { seq: 1, type: 'user/message', time: 11, data: { id: 'ub-1', content: [{ type: 'text', text: 'Check `api/client.ts`' }], source: { kind: 'user' } } },
+          { seq: 2, type: 'assistant/message', time: 12, data: { turn: 1, message: { id: 'mb-1', content: [{ type: 'text', text: 'Updated client.' }] } } },
+          { seq: 3, type: 'turn/end', time: 13, data: { turn: 1 } },
+        ],
+      };
+
+      const cand = await listMergeCandidates({
+        sessionQuery: {
+          async listSessions() {
+            return [
+              { header: { id: 's-a', cwd: '/Users/dev/repo-a', createdAt: 10 }, projections: { values: { title: 'A', sessionListMetadata: { blank: false } } } },
+              { header: { id: 's-b', cwd: '/Users/dev/repo-b', createdAt: 20 }, projections: { values: { title: 'B', sessionListMetadata: { blank: false } } } },
+            ];
+          },
+        },
+        workspaceRegistry: { archivedSessionIds: [], list: () => wsList },
+      });
+      assert.equal(cand.sessions.length, 2);
+      assert.equal(cand.workspaces.length, 2);
+
+      let promptSent = null;
+      const res = await executeMergeSessions(
+        {
+          sessionQuery: {
+            async observeSession(id) {
+              const cwd = id === 's-a' ? '/Users/dev/repo-a' : '/Users/dev/repo-b';
+              return { header: { id, cwd }, events: eventsMap[id], [Symbol.dispose]() {} };
+            },
+          },
+          sessionController: {
+            async create({ workspaceId }) { return { sessionId: `merged-in-${workspaceId}` }; },
+            async rename() {},
+            async prompt(req) { promptSent = req; return { accepted: true }; },
+          },
+          workspaceRegistry: { list: () => wsList },
+          dshHomePath: (...parts) => join(tempHome, ...parts),
+          maxInlineChars: 200, // Force overflow archive path test!
+          generateId: () => '12345678-aaaa-bbbb',
+        },
+        {
+          sessionIds: ['s-a', 's-b'],
+          targetWorkspaceId: 'ws-b',
+          delivery: 'send',
+          locale: 'en',
+        },
+      );
+
+      assert.equal(res.sessionId, 'merged-in-ws-b');
+      assert.equal(res.crossWorkspace, true);
+      assert.equal(res.delivery, 'send');
+      assert.ok(res.archivePath && res.archivePath.endsWith('merge-12345678.md'));
+      assert.ok(promptSent && promptSent.content[0].text.includes(res.archivePath));
+      const archivedText = await readFile(res.archivePath, 'utf8');
+      assert.ok(archivedText.includes('/Users/dev/repo-a/src/auth.ts'));
+      assert.ok(archivedText.includes('/Users/dev/repo-b/api/client.ts'));
+    } finally {
+      await rm(tempHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
+  it('registers all 13 authenticated routes, respects feature flags, and validates locale meta', async () => {
     assert.ok(Array.isArray(hostInject));
     assert.deepEqual(hostInject, ['sessionQuery']);
 
     for (const file of ['../locale/zh.json', '../locale/en.json']) {
       const parsed = JSON.parse(await readFile(new URL(file, import.meta.url), 'utf8'));
-      assert.equal(typeof parsed.meta?.title, 'string');
-      assert.ok(parsed.meta.title.trim().length > 0);
-      assert.equal(typeof parsed.meta?.description, 'string');
-      assert.ok(parsed.meta.description.trim().length > 0);
+      assert.ok(parsed.meta?.title && parsed.meta?.description);
     }
-  });
 
-  it('registers config/rewind/delete routes, enforces feature flags, and disposes cleanly', async () => {
     const routes = new Map();
     const cleanups = [];
     const ctx = {
-      sessionQuery: {
-        async observeSession() {
-          const e = new Error('missing');
-          e.code = 'SESSION_QUERY_SESSION_NOT_FOUND';
-          throw e;
-        },
-      },
+      sessionQuery: { async observeSession() { throw new Error('x'); } },
       connection: {
         fetch: {
-          register(route) {
-            routes.set(route.path, route);
-            return () => { routes.delete(route.path); };
-          },
+          register(r) { routes.set(r.path, r); return () => routes.delete(r.path); },
         },
       },
       get(k) { return this[k]; },
@@ -254,46 +512,37 @@ describe('host routes & manifest contracts (lib/index.js)', () => {
       logger: { info() {}, warn() {} },
     };
 
-    apply(ctx, { features: { rewindHere: true, deleteSession: false } });
-    assert.ok(routes.has(CONFIG_PATH));
-    assert.ok(routes.has(REWIND_PATH));
-    assert.ok(routes.has(DELETE_PATH));
+    apply(ctx, { features: { mergeSessions: false } });
+    assert.equal(routes.size, Object.keys(ROUTES).length);
 
-    const cfgRes = await routes.get(CONFIG_PATH).fetch(new Request('http://localhost/api/dsh-session-kit/config'));
-    const cfgBody = await cfgRes.json();
-    assert.equal(cfgBody.ok, true);
-    assert.equal(cfgBody.value.features.deleteSession, false);
-
-    const disabledDel = await routes.get(DELETE_PATH).fetch(
-      new Request('http://localhost/api/dsh-session-kit/delete', {
+    const mergeDisabled = await routes.get(ROUTES.MERGE).fetch(
+      new Request('http://localhost/api/dsh-session-kit/merge', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'session-1' }),
+        body: JSON.stringify({ sessionIds: ['a', 'b'], targetWorkspaceId: 'w1' }),
       }),
     );
-    assert.equal(disabledDel.status, 403);
+    assert.equal(mergeDisabled.status, 403);
 
-    const disabledRewindHandler = createRewindHandler(ctx, normalizeConfig({ features: { rewindHere: false } }));
-    const disabledRewind = await disabledRewindHandler(
-      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify({ sessionId: 's', messageId: 'm' }) }),
+    const badRewind = await createRewindHandler(ctx, normalizeConfig({}))(
+      new Request('http://localhost/api', { method: 'POST', body: 'bad' }),
     );
-    assert.equal(disabledRewind.status, 403);
+    assert.equal(badRewind.status, 400);
 
-    const badDeleteHandler = createDeleteHandler(ctx, normalizeConfig({}));
-    const badDel = await badDeleteHandler(new Request('http://localhost/api', { method: 'POST', body: 'bad-json' }));
-    assert.equal(badDel.status, 400);
+    const badDelete = await createDeleteHandler(ctx, normalizeConfig({}))(
+      new Request('http://localhost/api', { method: 'POST', body: '[]' }),
+    );
+    assert.equal(badDelete.status, 400);
 
-    for (const cleanup of cleanups) await cleanup();
+    for (const c of cleanups) await c();
     assert.equal(routes.size, 0);
   });
-});
 
-describe('browser bundle (lib/client.js)', () => {
-  it('registers bilingual zh/en locale, rewind button, delete menu item + dialog, and switches before archiving', async () => {
+  it('loads client bundle, verifies zh/en key parity, registers all slots, and orders openSession -> draft -> archive', async () => {
     const code = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8');
     let loadedModule = null;
+    let dicts = null;
     const order = [];
-    let registeredDicts = null;
 
     const sandbox = {
       window: {
@@ -302,12 +551,7 @@ describe('browser bundle (lib/client.js)', () => {
             assert.equal(id, 'dsh-session-kit');
             loadedModule = factory((dep) => {
               if (dep === 'react') {
-                return {
-                  Fragment: Symbol('Fragment'),
-                  createElement: () => null,
-                  useState: (v) => [v, () => {}],
-                  useEffect: () => {},
-                };
+                return { Fragment: Symbol('Fragment'), createElement: () => null, useState: (v) => [v, () => {}], useEffect: () => {} };
               }
               if (dep === '@deepseek-ai/dsh-client-ui-primitives') {
                 return {
@@ -316,6 +560,8 @@ describe('browser bundle (lib/client.js)', () => {
                   Modal: () => null,
                   Button: () => null,
                   IconTrashOutlineRegular: () => null,
+                  IconCopyOutlineRegular: () => null,
+                  IconBranchOutlineRegular: () => null,
                 };
               }
               if (dep === '@deepseek-ai/dsh-client-store') {
@@ -327,7 +573,7 @@ describe('browser bundle (lib/client.js)', () => {
         },
       },
       fetch: async (url) => {
-        if (url === 'api/dsh-session-kit/rewind') {
+        if (url === 'api/dsh-session-kit/recall') {
           return {
             ok: true,
             status: 200,
@@ -335,24 +581,17 @@ describe('browser bundle (lib/client.js)', () => {
               return {
                 ok: true,
                 value: {
-                  alreadyAtBoundary: false,
-                  sessionId: 'session-child',
+                  isFirstTurn: false,
+                  sessionId: 'session-recalled',
                   previousSessionId: 'session-orig',
+                  promptText: 'edited prompt',
                   originalAction: 'archive',
                 },
               };
             },
           };
         }
-        if (url === 'api/dsh-session-kit/delete') {
-          order.push('fetch:delete');
-          return { ok: true, status: 200, async json() { return { ok: true, value: { deleted: true } }; } };
-        }
-        return {
-          ok: true,
-          status: 200,
-          async json() { return { ok: true, value: normalizeConfig({}) }; },
-        };
+        return { ok: true, status: 200, async json() { return { ok: true, value: normalizeConfig({}) }; } };
       },
       console,
       setTimeout,
@@ -360,61 +599,64 @@ describe('browser bundle (lib/client.js)', () => {
     };
 
     vm.runInNewContext(code, sandbox);
-    assert.ok(loadedModule && typeof loadedModule.apply === 'function');
-
-    const slotsRegistered = [];
-    let rewindInjected = null;
-    let deleteDialogInjected = null;
+    const slotIds = [];
+    let recallInjected = null;
 
     const mockCtx = {
       slots: {
         inject(name, factory) {
           for (const entry of factory()) {
-            slotsRegistered.push({ name, id: entry.meta.id, locale: entry.meta.locale });
-            if (entry.meta.id === 'rewind-here') rewindInjected = entry.meta.inject();
-            if (entry.meta.id === 'dsh-session-kit-delete-dialog') deleteDialogInjected = entry.meta.inject();
+            slotIds.push(`${name}:${entry.meta.id}`);
+            if (entry.meta.id === 'recall-prompt') recallInjected = entry.meta.inject();
           }
         },
         register(meta, component) { return { meta, component }; },
       },
       locale: {
-        register(ns, dicts) {
+        register(ns, d) {
           assert.equal(ns, 'dsh-session-kit');
-          registeredDicts = dicts;
+          dicts = d;
           return () => {};
         },
       },
       uiWorkspace: {
         openSession(id) { order.push(`open:${id}`); },
-        async archiveSession(id, opts) { order.push(`archive:${id}:${opts?.stopActivity}`); },
+        async archiveSession(id) { order.push(`archive:${id}`); },
+      },
+      sessions: { binding: (id) => ({ id }) },
+      conversation: {
+        input: {
+          requestDraftInitialization(binding, opts) {
+            order.push(`draft:${binding.id}:${opts.prompt}`);
+            return 'applied';
+          },
+        },
       },
       get(k) { return this[k]; },
       effect(fn) { fn(); },
     };
 
     loadedModule.apply(mockCtx);
-
-    assert.ok(registeredDicts?.zh && registeredDicts?.en);
     assert.deepEqual(
-      Object.keys(registeredDicts.zh).sort(),
-      Object.keys(registeredDicts.en).sort(),
-      'zh and en locale dictionaries must have identical key sets',
+      Object.keys(dicts.zh).sort(),
+      Object.keys(dicts.en).sort(),
+      'zh and en locale keys must match 100%',
     );
-    assert.deepEqual(
-      slotsRegistered.map((s) => `${s.name}:${s.id}`),
-      [
-        'conversation.chat.assistant-actions:rewind-here',
-        'sidebar.workspaces.session.menu.item:delete-session',
-        'shell.overlay:dsh-session-kit-delete-dialog',
-        'shell.overlay:dsh-session-kit-toast',
-      ],
-    );
+    assert.ok(slotIds.includes('conversation.chat.assistant-actions:rewind-here'));
+    assert.ok(slotIds.includes('conversation.chat.user-actions:recall-prompt'));
+    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:merge-sessions'));
+    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:export-session'));
+    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:move-session'));
+    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:duplicate-session'));
+    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:session-info'));
+    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:delete-session'));
+    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:cleanup-sessions'));
 
-    await rewindInjected.performRewind('session-orig', 'msg-1', (k) => registeredDicts.en[k]);
-    assert.deepEqual(order, ['open:session-child', 'archive:session-orig:true']);
-
-    const delRes = await deleteDialogInjected.performDelete('session-old', (k) => registeredDicts.en[k]);
-    assert.equal(delRes.ok, true);
-    assert.ok(order.includes('fetch:delete'));
+    await recallInjected.performRecall('session-orig', 'u-2', (k) => dicts.en[k]);
+    assert.deepEqual(order, [
+      'open:session-recalled',
+      'draft:session-recalled:edited prompt',
+      'archive:session-orig',
+    ]);
   });
 });

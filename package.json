@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-kit",
-  "version": "0.1.0",
-  "description": "Bilingual (EN/ZH) session management toolkit for DeepSeek Harness: in-place context rewind on any assistant reply, permanent session deletion, and extensible session utilities.",
+  "version": "0.2.0",
+  "description": "Bilingual (EN/ZH) session management toolkit for DeepSeek Harness: in-place context rewind, prompt recall & edit, cross-workspace multi-session merge, export (Markdown/JSON), move workspace, duplicate, session info, permanent delete & archived/blank cleanup.",
   "type": "module",
   "license": "MIT",
   "author": "carlzhu",
@@ -23,7 +23,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node --check lib/config.js && node --check lib/rewind-core.js && node --check lib/delete-core.js && node --check lib/index.js && node --check lib/client.js",
+    "check": "node --check lib/config.js && node --check lib/rewind-core.js && node --check lib/delete-core.js && node --check lib/session-ops.js && node --check lib/merge-core.js && node --check lib/index.js && node --check lib/client.js",
     "test": "npm run check && node --test test/*.test.mjs"
   },
   "keywords": [
@@ -32,6 +32,9 @@
     "deepseek-harness",
     "session",
     "rewind",
+    "recall",
+    "merge",
+    "export",
     "delete",
     "i18n",
     "会话工具箱"
