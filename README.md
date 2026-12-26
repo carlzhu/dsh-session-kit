@@ -6,19 +6,34 @@
 
 ---
 
+## 菜单结构设计（零重复 · 原生二级菜单）
+
+与 DSH 原生右键菜单（置顶、重命名、标记未读、**Fork 分叉**、**复制 Session ID**、归档）完全互补，**不重复任何原生项**，并通过 DSH 官方 `ctx.contextMenus` 原生二级子菜单保持列表极简清爽：
+
+- **会话右键 / 「…」菜单**：
+  - `会话工具 ▸`（原生级联二级菜单）：合并会话… / 移动到工作区… / 导出会话… / 导入会话… / 会话详情 / 清理归档与空会话…
+  - `删除会话`（红色危险操作，紧贴原生「归档」下方）
+- **工作区右键菜单**：
+  - `会话工具 ▸`：导入会话到此工作区… / 合并会话到此工作区… / 清理归档与空会话…
+- **对话消息操作栏**：
+  - AI 回复操作栏：**回退到此上下文**
+  - 用户消息操作栏：**撤回并编辑**
+
+---
+
 ## 内置功能（9 大模块，全部可独立开关）
 
 | 模块 | 入口位置 | 核心能力 |
 | :--- | :--- | :--- |
 | **回退到此上下文** (`rewindHere`) | AI 回复操作栏 | 原地回退到任意已完成回复的上下文，不留分支分割线，保留标题/置顶，原会话可选归档/删除/保留 |
 | **撤回并编辑** (`recallPrompt`) | 用户消息操作栏 | 回退到该条提问之前，并把原提问自动填回输入框方便修改重发（第 1 轮自动新开干净会话并回填） |
-| **合并会话（支持跨工作区）** (`mergeSessions`) | 会话「…」菜单 | 将 2 个及以上会话整合成全新会话：**自动按源会话 `cwd` 将相对路径解析为绝对路径，顶部生成「跨工作区文件映射表」**，支持精简/完整粒度、预填输入框或直接发送、超长自动落盘归档 |
-| **永久删除会话** (`deleteSession`) | 会话「…」菜单 | 停活动 -> 清归档/置顶 -> 摘工作区 -> 清投影缓存 -> 删除磁盘日志目录 -> 广播移除 |
-| **清理归档与空会话** (`purgeArchived`) | 会话「…」菜单 | 会话清理中心：按已归档 / 空白会话分栏、按超过 7/30 天筛选、显示释放体积、勾选一键批量永久删除 |
-| **导出会话** (`exportSession`) | 会话「…」菜单 | 导出干净的 Markdown（可选思考过程 / 工具调用折叠块）或结构化 JSON，支持下载或复制 |
-| **移动到工作区** (`moveSession`) | 会话「…」菜单 | 跨工作区移动会话（自动 detach + attach） |
-| **复制会话** (`duplicateSession`) | 会话「…」菜单 | 基于最新已完成轮次一键克隆完整会话 |
-| **会话详情** (`sessionInfo`) | 会话「…」菜单 | 查看轮次、消息/工具数、磁盘占用、来源谱系与日志路径一键复制 |
+| **合并会话（支持跨工作区）** (`mergeSessions`) | 会话 / 工作区 → 会话工具 | 将 2 个及以上会话整合成全新会话：**自动按源会话 `cwd` 将相对路径解析为绝对路径，顶部生成「跨工作区文件映射表」**，支持精简/完整粒度、预填输入框或立即发送、超长自动落盘归档 |
+| **导出会话** (`exportSession`) | 会话 → 会话工具 | 导出干净的 Markdown（可选思考过程 / 工具调用折叠块）或结构化 JSON，支持下载或复制 |
+| **导入会话** (`importSession`) | 会话 / 工作区 → 会话工具 | 与导出完全对称：支持拖拽/上传 `.json`（无损结构化备份）或 `.md` 对话文档，也可直接粘贴；跨工作区自动标注绝对路径，支持预填输入框或立即发送，超长自动归档至 `~/.dsh/session-kit/imported/` |
+| **移动到工作区** (`moveSession`) | 会话 → 会话工具 | 跨工作区移动会话（自动 detach + attach） |
+| **会话详情** (`sessionInfo`) | 会话 → 会话工具 | 4 格统计卡片 + 元数据明细（轮次、收发消息、工具数、磁盘占用、来源谱系、日志路径一键复制） |
+| **清理归档与空会话** (`purgeArchived`) | 会话 / 工作区 → 会话工具 | 会话清理中心：按已归档 / 空白会话分栏、按超过 7/30 天筛选、显示预计释放体积、勾选一键批量永久删除 |
+| **永久删除会话** (`deleteSession`) | 会话菜单底部（红色） | 停活动 → 清归档/置顶 → 摘工作区 → 清投影缓存 → 删除磁盘日志目录 → 广播移除 |
 
 ### 跨工作区合并会话的文件处理说明
 当合并的多个源会话来自**不同工作区**（例如前端仓库 + 后端仓库）时：
@@ -53,8 +68,8 @@
       deleteSession: true
       purgeArchived: true
       exportSession: true
+      importSession: true
       moveSession: true
-      duplicateSession: true
       sessionInfo: true
       mergeSessions: true
     rewind:
@@ -74,17 +89,19 @@
 
 ## English
 
-**`dsh-session-kit`** is a modular, bilingual (English / Chinese) session management toolkit for DeepSeek Harness (`>= 0.3.0-rc.1`), featuring 9 independently toggleable modules:
+**`dsh-session-kit`** is a modular, bilingual (English / Chinese) session management toolkit for DeepSeek Harness (`>= 0.3.0-rc.1`).
+
+It integrates cleanly via DSH's native `ctx.contextMenus` cascading submenus on both **session** and **workspace** menus—with **zero duplication** of DSH's built-in *Fork* or *Copy Session ID* actions—and ships 9 independently toggleable modules:
 
 1. **Rewind to this context** (`rewindHere`) — In-place rewind on any assistant reply via DSH's `origin: 'rewind'` contract.
 2. **Recall & edit prompt** (`recallPrompt`) — Recall any user prompt back to before that turn and refill it into the composer.
 3. **Merge sessions across workspaces** (`mergeSessions`) — Combine 2+ sessions into a new session with automatic relative-to-absolute path resolution, a top-level **Cross-Workspace File Map**, compact/detailed modes, draft prefill or immediate send, and overflow archive persistence.
-4. **Permanent delete** (`deleteSession`) — Cleanly stop, detach, purge cache, and remove on-disk logs.
-5. **Cleanup Center** (`purgeArchived`) — Batch-delete archived & blank sessions with age filters and reclaimable size display.
-6. **Export session** (`exportSession`) — Export Markdown (optional reasoning & tool blocks) or JSON via download or clipboard.
-7. **Move to workspace** (`moveSession`) — Move sessions between workspaces.
-8. **Duplicate session** (`duplicateSession`) — Clone any session from its latest completed turn.
-9. **Session info** (`sessionInfo`) — Inspect turns, tool calls, lineage, disk usage, and log path.
+4. **Export session** (`exportSession`) — Export Markdown (optional reasoning & tool blocks) or structured JSON via download or clipboard.
+5. **Import session** (`importSession`) — Drag-and-drop or paste exported `.json` / `.md` sessions into any workspace (draft prefill or send immediately, cross-workspace absolute-path notice, overflow archival).
+6. **Move to workspace** (`moveSession`) — Move sessions cleanly between workspaces.
+7. **Session info** (`sessionInfo`) — Stat tiles + metadata inspector (turns, messages, tool calls, lineage, disk usage, and one-click copy).
+8. **Cleanup Center** (`purgeArchived`) — Batch-delete archived & blank sessions with age filters and reclaimable size display.
+9. **Permanent delete** (`deleteSession`) — Cleanly stop, detach, purge cache, and remove on-disk logs.
 
 ### License
 

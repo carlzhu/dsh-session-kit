@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session Kit",
-    "description": "Bilingual (EN/ZH) session management toolkit for DeepSeek Harness: in-place reply rewind, user prompt recall & edit, cross-workspace multi-session merge with absolute file path mapping, Markdown/JSON export, workspace move, duplicate, session inspector, permanent delete & archived/blank cleanup."
+    "description": "Bilingual (EN/ZH) session management toolkit for DeepSeek Harness: in-place reply rewind, prompt recall & edit, cross-workspace multi-session merge with an absolute file path map, Markdown/JSON export & import, workspace move, session inspector, permanent delete & archived/blank batch cleanup."
   }
 }

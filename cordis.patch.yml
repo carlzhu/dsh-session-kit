@@ -10,8 +10,8 @@
           deleteSession: true
           purgeArchived: true
           exportSession: true
+          importSession: true
           moveSession: true
-          duplicateSession: true
           sessionInfo: true
           mergeSessions: true
         rewind:

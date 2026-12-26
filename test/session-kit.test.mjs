@@ -15,10 +15,12 @@ import {
 } from '../lib/rewind-core.js';
 import { executeDeleteSession, executePurgeSessions, listCleanupCandidates } from '../lib/delete-core.js';
 import {
-  executeDuplicateSession,
+  buildImportPrompt,
   executeExportSession,
   executeGetSessionInfo,
+  executeImportSession,
   executeMoveSession,
+  parseImportedContent,
   renderSessionMarkdown,
 } from '../lib/session-ops.js';
 import {
@@ -93,12 +95,12 @@ function makeSampleEvents() {
 }
 
 describe('normalizeConfig', () => {
-  it('enables all 9 features by default and validates rewind options', () => {
+  it('enables all 9 features by default (importSession included, no duplicateSession) and validates rewind options', () => {
     const cfg = normalizeConfig(undefined);
     assert.deepEqual(Object.keys(cfg.features).sort(), [
       'deleteSession',
-      'duplicateSession',
       'exportSession',
+      'importSession',
       'mergeSessions',
       'moveSession',
       'purgeArchived',
@@ -106,6 +108,7 @@ describe('normalizeConfig', () => {
       'rewindHere',
       'sessionInfo',
     ]);
+    assert.equal(cfg.features.duplicateSession, undefined);
     assert.equal(cfg.rewind.originalAction, 'archive');
     assert.equal(normalizeConfig({ rewind: { originalAction: 'invalid' } }).rewind.originalAction, 'archive');
     assert.equal(normalizeConfig({ rewind: { originalAction: 'delete' } }).rewind.originalAction, 'delete');
@@ -277,7 +280,7 @@ describe('delete-core & cleanup center', () => {
   });
 });
 
-describe('session-ops (export, move, duplicate, info)', () => {
+describe('session-ops (export, import, move, info)', () => {
   it('exports Markdown (with optional reasoning & tools) and JSON', async () => {
     const events = makeSampleEvents();
     const md = renderSessionMarkdown({ id: 's1', cwd: '/repo-a' }, events, {
@@ -318,34 +321,89 @@ describe('session-ops (export, move, duplicate, info)', () => {
     assert.equal(res.moved, true);
   });
 
-  it('duplicates a session at its latest turn/end and renames with Copy suffix', async () => {
+  it('imports exported JSON backups & Markdown transcripts with cross-workspace notice and overflow archive', async () => {
     const events = makeSampleEvents();
-    let forkedAt = null;
-    let renamed = null;
-    const res = await executeDuplicateSession(
-      {
-        sessionQuery: {
-          async observeSession() {
-            return {
-              header: { id: 's1', cwd: '/repo' },
-              events,
-              data: { async fork(_id, opts) { forkedAt = opts.at; return { async flush() {}, async close() {} }; } },
-              [Symbol.dispose]() {},
-            };
+    const jsonPayload = JSON.stringify({
+      version: 1,
+      header: { id: 'orig-s1', cwd: '/Users/dev/repo-a' },
+      events,
+    });
+
+    const parsedJson = parseImportedContent(jsonPayload, 'auth-refactor.json');
+    assert.equal(parsedJson.format, 'json');
+    assert.equal(parsedJson.title, 'Auth Refactor');
+    assert.equal(parsedJson.sourceSessionId, 'orig-s1');
+    assert.equal(parsedJson.sourceCwd, '/Users/dev/repo-a');
+    assert.equal(parsedJson.turns.length, 2);
+    assert.deepEqual(parsedJson.files, ['/Users/dev/repo-a/src/auth.ts']);
+
+    const prompt = buildImportPrompt({
+      parsed: parsedJson,
+      targetWorkspace: { id: 'ws-b', title: 'repo-b', path: '/Users/dev/repo-b' },
+      locale: 'zh',
+    });
+    assert.ok(prompt.includes('跨工作区提示'));
+    assert.ok(prompt.includes('/Users/dev/repo-a/src/auth.ts'));
+    assert.ok(prompt.includes('Auth looks clean.'));
+
+    const mdDoc = '# Design Review\n\n- **Session ID**: `md-s9`\n- **Workspace**: `/Users/dev/docs`\n\n## Turn 1\nHello world\n';
+    const parsedMd = parseImportedContent(mdDoc, 'review.md');
+    assert.equal(parsedMd.format, 'markdown');
+    assert.equal(parsedMd.title, 'Design Review');
+    assert.equal(parsedMd.sourceSessionId, 'md-s9');
+    assert.equal(parsedMd.sourceCwd, '/Users/dev/docs');
+
+    const tempHome = await mkdtemp(join(tmpdir(), 'dsh-sk-import-'));
+    try {
+      let renamed = null;
+      let sentPrompt = null;
+      const wsList = [
+        { id: 'ws-a', title: 'repo-a', path: '/Users/dev/repo-a', sessionIds: [] },
+        { id: 'ws-b', title: 'repo-b', path: '/Users/dev/repo-b', sessionIds: [] },
+      ];
+
+      // 1) Draft mode (JSON)
+      const draftRes = await executeImportSession(
+        {
+          sessionController: {
+            async create({ workspaceId }) { return { sessionId: `imp-${workspaceId}` }; },
+            async rename(req) { renamed = req; },
           },
+          workspaceRegistry: { list: () => wsList },
         },
-        sessionController: {
-          async resolveAgent(id) { return { agent: { id } }; },
-          async rename(req) { renamed = req; return { title: req.title, seq: 12 }; },
+        { content: jsonPayload, targetWorkspaceId: 'ws-b', delivery: 'draft', locale: 'en' },
+      );
+      assert.equal(draftRes.sessionId, 'imp-ws-b');
+      assert.equal(draftRes.format, 'json');
+      assert.equal(draftRes.delivery, 'draft');
+      assert.equal(draftRes.turnCount, 2);
+      assert.equal(renamed.title, 'Auth Refactor');
+      assert.ok(draftRes.draftPrompt.includes('Cross-Workspace Notice'));
+
+      // 2) Send mode + overflow archive (Markdown)
+      const sendRes = await executeImportSession(
+        {
+          sessionController: {
+            async create({ workspaceId }) { return { sessionId: `imp-send-${workspaceId}` }; },
+            async rename() {},
+            async prompt(req) { sentPrompt = req; return { accepted: true }; },
+          },
+          workspaceRegistry: { list: () => wsList },
+          dshHomePath: (...parts) => join(tempHome, ...parts),
+          maxInlineChars: 120,
+          generateId: () => 'abcdef12-3456-7890',
         },
-        workspaceRegistry: { list: () => [{ id: 'ws-1', sessionIds: ['s1'], async attachSession() {} }] },
-        generateId: () => 's1-copy',
-      },
-      { sessionId: 's1', locale: 'en' },
-    );
-    assert.equal(forkedAt, 10);
-    assert.equal(res.sessionId, 's1-copy');
-    assert.equal(renamed.title, 'Auth Refactor (Copy)');
+        { content: mdDoc, targetWorkspaceId: 'ws-a', delivery: 'send', title: 'Custom Title', locale: 'en' },
+      );
+      assert.equal(sendRes.delivery, 'send');
+      assert.equal(sendRes.title, 'Custom Title');
+      assert.ok(sendRes.archivePath && sendRes.archivePath.endsWith('import-abcdef12.md'));
+      assert.ok(sentPrompt && sentPrompt.content[0].text.includes(sendRes.archivePath));
+      const archived = await readFile(sendRes.archivePath, 'utf8');
+      assert.ok(archived.includes('Design Review'));
+    } finally {
+      await rm(tempHome, { recursive: true, force: true });
+    }
   });
 
   it('returns detailed session info including counts and disk size', async () => {
@@ -538,7 +596,7 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
     assert.equal(routes.size, 0);
   });
 
-  it('loads client bundle, verifies zh/en key parity, registers all slots, and orders openSession -> draft -> archive', async () => {
+  it('loads client bundle, verifies zh/en key parity, registers native cascading context menus & slots, and orders openSession -> draft -> archive', async () => {
     const code = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8');
     let loadedModule = null;
     let dicts = null;
@@ -551,21 +609,33 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
             assert.equal(id, 'dsh-session-kit');
             loadedModule = factory((dep) => {
               if (dep === 'react') {
-                return { Fragment: Symbol('Fragment'), createElement: () => null, useState: (v) => [v, () => {}], useEffect: () => {} };
+                return {
+                  Fragment: Symbol('Fragment'),
+                  createElement: () => null,
+                  useState: (v) => [v, () => {}],
+                  useEffect: () => {},
+                  useRef: (v) => ({ current: v }),
+                };
               }
               if (dep === '@deepseek-ai/dsh-client-ui-primitives') {
                 return {
                   Tooltip: () => null,
-                  MenuItemButton: () => null,
                   Modal: () => null,
                   Button: () => null,
                   IconTrashOutlineRegular: () => null,
-                  IconCopyOutlineRegular: () => null,
                   IconBranchOutlineRegular: () => null,
+                  IconLayersOutlineRegular: () => null,
+                  IconDeliverDocRegular: () => null,
                 };
               }
               if (dep === '@deepseek-ai/dsh-client-store') {
-                return { createSnapshotStore: (v) => ({ getSnapshot: () => v, set: () => {} }) };
+                return {
+                  createSnapshotStore: (v) => ({
+                    getSnapshot: () => v,
+                    set: () => {},
+                    subscribe: () => () => {},
+                  }),
+                };
               }
               throw new Error(`Unexpected require: ${dep}`);
             });
@@ -600,17 +670,29 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
 
     vm.runInNewContext(code, sandbox);
     const slotIds = [];
+    const iconKeys = [];
+    const menuProviders = new Map();
     let recallInjected = null;
 
     const mockCtx = {
       slots: {
         inject(name, factory) {
           for (const entry of factory()) {
-            slotIds.push(`${name}:${entry.meta.id}`);
-            if (entry.meta.id === 'recall-prompt') recallInjected = entry.meta.inject();
+            if (name === 'contextMenu.icon') {
+              iconKeys.push(entry.meta.key);
+            } else {
+              slotIds.push(`${name}:${entry.meta.id}`);
+              if (entry.meta.id === 'recall-prompt') recallInjected = entry.meta.inject();
+            }
           }
         },
         register(meta, component) { return { meta, component }; },
+      },
+      contextMenus: {
+        register(provider) {
+          menuProviders.set(provider.id, provider);
+          return () => menuProviders.delete(provider.id);
+        },
       },
       locale: {
         register(ns, d) {
@@ -618,6 +700,11 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
           dicts = d;
           return () => {};
         },
+        bind() {
+          return (key) => dicts?.en?.[key] ?? key;
+        },
+        getSnapshot() { return { locale: 'en', revision: 1 }; },
+        subscribe() { return () => {}; },
       },
       uiWorkspace: {
         openSession(id) { order.push(`open:${id}`); },
@@ -632,6 +719,7 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
           },
         },
       },
+      inject(deps, fn) { if (deps.includes('contextMenus')) fn(this); },
       get(k) { return this[k]; },
       effect(fn) { fn(); },
     };
@@ -642,15 +730,46 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
       Object.keys(dicts.en).sort(),
       'zh and en locale keys must match 100%',
     );
+
+    // Action-bar & overlay slots
     assert.ok(slotIds.includes('conversation.chat.assistant-actions:rewind-here'));
     assert.ok(slotIds.includes('conversation.chat.user-actions:recall-prompt'));
-    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:merge-sessions'));
-    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:export-session'));
-    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:move-session'));
-    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:duplicate-session'));
-    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:session-info'));
-    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:delete-session'));
-    assert.ok(slotIds.includes('sidebar.workspaces.session.menu.item:cleanup-sessions'));
+    assert.ok(slotIds.includes('shell.overlay:dsh-session-kit-modal'));
+    assert.ok(slotIds.includes('shell.overlay:dsh-session-kit-toast'));
+
+    // Context menu icon registrations
+    assert.deepEqual(iconKeys.sort(), [
+      'session-kit.cleanup',
+      'session-kit.delete',
+      'session-kit.export',
+      'session-kit.import',
+      'session-kit.info',
+      'session-kit.merge',
+      'session-kit.move',
+      'session-kit.root',
+    ]);
+
+    // Native cascading context menus (no duplicate items, clean submenu + top-level delete)
+    assert.ok(menuProviders.has('session-kit.session.tools'));
+    assert.ok(menuProviders.has('session-kit.session.delete'));
+    assert.ok(menuProviders.has('session-kit.workspace.tools'));
+
+    const sessionTools = menuProviders.get('session-kit.session.tools').resolve({ sessionId: 's1', displayTitle: 'Demo' });
+    assert.equal(sessionTools.length, 1);
+    assert.equal(sessionTools[0].separatorBefore, true);
+    assert.deepEqual(
+      Array.from(sessionTools[0].children, (c) => c.id),
+      ['merge', 'move', 'export', 'import', 'info', 'cleanup'],
+    );
+
+    const sessionDelete = menuProviders.get('session-kit.session.delete').resolve({ sessionId: 's1', displayTitle: 'Demo' });
+    assert.equal(sessionDelete.length, 1);
+    assert.equal(sessionDelete[0].danger, true);
+    assert.equal(sessionDelete[0].afterContent, true);
+
+    const wsTools = menuProviders.get('session-kit.workspace.tools').resolve({ workspaceId: 'ws-1' });
+    assert.equal(wsTools.length, 1);
+    assert.deepEqual(Array.from(wsTools[0].children, (c) => c.id), ['ws-import', 'ws-merge', 'ws-cleanup']);
 
     await recallInjected.performRecall('session-orig', 'u-2', (k) => dicts.en[k]);
     assert.deepEqual(order, [
