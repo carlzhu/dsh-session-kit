@@ -284,6 +284,66 @@ describe('delete-core & cleanup center', () => {
     );
   });
 
+  it('cascade-deletes descendant subagent sessions and removes session_projcache JSON files', async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), 'dsh-sk-cascade-'));
+    const parentDir = join(tempHome, 'sessions', 'proj', 'sess-parent');
+    const childDir = join(tempHome, 'sessions', 'proj', 'sub-child-1');
+    const cacheDir = join(tempHome, 'storages', 'session_projcache', 'sessions');
+    await mkdir(parentDir, { recursive: true });
+    await mkdir(childDir, { recursive: true });
+    await mkdir(cacheDir, { recursive: true });
+    const parentLog = join(parentDir, 'session.v4.jsonl.zstd');
+    const childLog = join(childDir, 'session.v4.jsonl.zstd');
+    const parentCache = join(cacheDir, 'sess-parent.json');
+    const childCache = join(cacheDir, 'sub-child-1.json');
+    await writeFile(parentLog, 'parent');
+    await writeFile(childLog, 'child');
+    await writeFile(parentCache, '{}');
+    await writeFile(childCache, '{}');
+
+    try {
+      const unarchived = [];
+      const emitted = [];
+      const res = await executeDeleteSession(
+        {
+          sessionQuery: {
+            async listSessions() {
+              return [
+                { header: { id: 'sess-parent', origin: 'normal' } },
+                { header: { id: 'sub-child-1', origin: 'subagent', parentSession: 'sess-parent' } },
+              ];
+            },
+          },
+          sessions: { get: () => undefined },
+          sessionPersistence: {
+            async stat(id) { return { header: { id, origin: 'normal' } }; },
+            locate(meta) { return { path: meta.id === 'sess-parent' ? parentLog : childLog }; },
+          },
+          workspaceRegistry: {
+            async unarchiveSession(id) { unarchived.push(id); },
+            async unpinSession() {},
+            list: () => [],
+          },
+          dshHomePath: (...parts) => join(tempHome, ...parts),
+          emit: (ev, id) => emitted.push(`${ev}:${id}`),
+          stopSettleMs: 0,
+        },
+        { sessionId: 'sess-parent' },
+      );
+
+      assert.equal(res.deleted, true);
+      assert.equal(res.removedDiskDir, true);
+      assert.deepEqual(res.cascadedSubagentIds, ['sub-child-1']);
+      assert.deepEqual(unarchived, ['sess-parent', 'sub-child-1']);
+      assert.deepEqual(emitted, ['api-session/removed:sess-parent', 'api-session/removed:sub-child-1']);
+      await assert.rejects(() => readFile(parentCache));
+      await assert.rejects(() => readFile(childCache));
+      await assert.rejects(() => readFile(childLog));
+    } finally {
+      await rm(tempHome, { recursive: true, force: true });
+    }
+  });
+
   it('batch-restores (unarchives) selected archived sessions and skips invalid IDs safely', async () => {
     const unarchived = [];
     const res = await executeUnarchiveSessions(
