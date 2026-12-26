@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session Kit",
+    "description": "Bilingual (EN/ZH) session management toolkit for DeepSeek Harness: rewind any conversation in-place to an earlier assistant reply's context, permanently delete sessions (logs, projection cache & workspace entries), with per-feature toggles."
+  }
+}

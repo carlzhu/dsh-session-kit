@@ -1,0 +1,79 @@
+{
+  "name": "dsh-session-kit",
+  "version": "0.1.0",
+  "description": "Bilingual (EN/ZH) session management toolkit for DeepSeek Harness: in-place context rewind on any assistant reply, permanent session deletion, and extensible session utilities.",
+  "type": "module",
+  "license": "MIT",
+  "author": "carlzhu",
+  "icon": "./icon.svg",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/zh.json": "./locale/zh.json",
+    "./locale/en.json": "./locale/en.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "locale",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node --check lib/config.js && node --check lib/rewind-core.js && node --check lib/delete-core.js && node --check lib/index.js && node --check lib/client.js",
+    "test": "npm run check && node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "session",
+    "rewind",
+    "delete",
+    "i18n",
+    "会话工具箱"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.3.0-rc.1 <0.5.0-0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.0",
+    "@deepseek-ai/schemastery": ">=3.18.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    },
+    "compatibility": {
+      "dsh": ">=0.3.0-rc.1 <0.5.0-0"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/carlzhu/dsh-session-kit.git"
+  },
+  "homepage": "https://github.com/carlzhu/dsh-session-kit#readme",
+  "bugs": {
+    "url": "https://github.com/carlzhu/dsh-session-kit/issues"
+  }
+}

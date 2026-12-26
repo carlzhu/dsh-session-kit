@@ -1,0 +1,13 @@
+# dsh-session-kit bundle patch: mounts the host plugin row.
+# All features can be toggled independently in config.
+- insert:
+    - id: dsh-session-kit
+      name: 'dsh-session-kit'
+      config:
+        features:
+          rewindHere: true
+          deleteSession: true
+        rewind:
+          requireConfirm: true
+          preserveTitle: true
+          originalAction: archive
