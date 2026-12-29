@@ -45,7 +45,7 @@
   <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#topGlow)"/>
   <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="27.25" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
 
-  <!-- Secondary session card (stacked behind, symbolizing multi-session / merge) -->
+  <!-- Secondary session card (stacked behind, symbolizing the session stack) -->
   <rect x="42" y="22" width="64" height="48" rx="14" fill="url(#backCard)" stroke="url(#backStroke)" stroke-width="1.5"/>
   <rect x="54" y="32.5" width="24" height="4" rx="2" fill="#E0E7FF" fill-opacity="0.65"/>
 

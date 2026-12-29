@@ -24,16 +24,10 @@ import {
   executeExportSession,
   executeGetSessionInfo,
   executeImportSession,
-  executeMoveSession,
   parseImportedContent,
   renderSessionMarkdown,
 } from '../lib/session-ops.js';
-import {
-  buildMergedPrompt,
-  executeMergeSessions,
-  extractSessionFilePaths,
-  listMergeCandidates,
-} from '../lib/merge-core.js';
+import { extractSessionFilePaths } from '../lib/transcript.js';
 import {
   apply,
   createDeleteHandler,
@@ -100,20 +94,20 @@ function makeSampleEvents() {
 }
 
 describe('normalizeConfig', () => {
-  it('enables all 9 features by default (importSession included, no duplicateSession) and validates rewind options', () => {
+  it('enables all 7 features by default and validates rewind options', () => {
     const cfg = normalizeConfig(undefined);
     assert.deepEqual(Object.keys(cfg.features).sort(), [
       'deleteSession',
       'exportSession',
       'importSession',
-      'mergeSessions',
-      'moveSession',
       'purgeArchived',
       'recallPrompt',
       'rewindHere',
       'sessionInfo',
     ]);
     assert.equal(cfg.features.duplicateSession, undefined);
+    assert.equal(cfg.features.mergeSessions, undefined);
+    assert.equal(cfg.features.moveSession, undefined);
     assert.equal(cfg.rewind.originalAction, 'archive');
     assert.equal(normalizeConfig({ rewind: { originalAction: 'invalid' } }).rewind.originalAction, 'archive');
     assert.equal(normalizeConfig({ rewind: { originalAction: 'delete' } }).rewind.originalAction, 'delete');
@@ -433,7 +427,7 @@ describe('delete-core & cleanup center', () => {
   });
 });
 
-describe('session-ops (export, import, move, info)', () => {
+describe('session-ops (export, import, info)', () => {
   it('exports Markdown (with optional reasoning & tools) and JSON', async () => {
     const events = makeSampleEvents();
     const md = renderSessionMarkdown({ id: 's1', cwd: '/repo-a' }, events, {
@@ -460,18 +454,9 @@ describe('session-ops (export, import, move, info)', () => {
     assert.equal(JSON.parse(exportedJson.content).events.length, events.length);
   });
 
-  it('moves a session cleanly between workspaces', async () => {
-    const detached = [];
-    const attached = [];
-    const ws1 = { id: 'ws-1', title: 'A', sessionIds: ['s1'], async detachSession(id) { detached.push(id); } };
-    const ws2 = { id: 'ws-2', title: 'B', sessionIds: [], async attachSession(id) { attached.push(id); } };
-    const res = await executeMoveSession(
-      { workspaceRegistry: { list: () => [ws1, ws2] } },
-      { sessionId: 's1', targetWorkspaceId: 'ws-2' },
-    );
-    assert.deepEqual(detached, ['s1']);
-    assert.deepEqual(attached, ['s1']);
-    assert.equal(res.moved, true);
+  it('normalizes referenced files against the source workspace cwd', () => {
+    const paths = extractSessionFilePaths(makeSampleEvents(), '/Users/dev/repo-backend');
+    assert.deepEqual(paths, ['/Users/dev/repo-backend/src/auth.ts']);
   });
 
   it('imports exported JSON backups & Markdown transcripts with cross-workspace notice and overflow archive', async () => {
@@ -587,119 +572,8 @@ describe('session-ops (export, import, move, info)', () => {
   });
 });
 
-describe('merge-core (cross-workspace multi-session merge)', () => {
-  it('resolves relative file paths against each source session cwd into canonical absolute paths', () => {
-    const paths = extractSessionFilePaths(makeSampleEvents(), '/Users/dev/repo-backend');
-    assert.deepEqual(paths, ['/Users/dev/repo-backend/src/auth.ts']);
-  });
-
-  it('generates a Cross-Workspace File Map and external workspace warning when merging across repos', () => {
-    const built = buildMergedPrompt({
-      targetWorkspace: { id: 'ws-fe', title: 'frontend', path: '/Users/dev/frontend' },
-      sources: [
-        {
-          sessionId: 's-be',
-          title: 'Backend Auth API',
-          cwd: '/Users/dev/backend',
-          workspaceTitle: 'backend',
-          turns: [{ user: 'Add /login', assistant: 'Done', tools: [] }],
-          files: ['/Users/dev/backend/src/auth.ts'],
-        },
-        {
-          sessionId: 's-fe',
-          title: 'Frontend Login UI',
-          cwd: '/Users/dev/frontend',
-          workspaceTitle: 'frontend',
-          turns: [{ user: 'Build form', assistant: 'Built', tools: [] }],
-          files: ['/Users/dev/frontend/src/Login.tsx'],
-        },
-      ],
-      locale: 'zh',
-    });
-
-    assert.equal(built.crossWorkspace, true);
-    assert.equal(built.workspaceCount, 2);
-    assert.equal(built.totalFiles, 2);
-    assert.ok(built.text.includes('跨工作区路径说明'));
-    assert.ok(built.text.includes('跨工作区文件映射表'));
-    assert.ok(built.text.includes('/Users/dev/backend/src/auth.ts'));
-    assert.ok(built.text.includes('/Users/dev/frontend/src/Login.tsx'));
-  });
-
-  it('creates merged session, handles overflow archive persistence, and supports draft vs send delivery', async () => {
-    const tempHome = await mkdtemp(join(tmpdir(), 'dsh-sk-merge-'));
-    try {
-      const wsList = [
-        { id: 'ws-a', title: 'repo-a', path: '/Users/dev/repo-a', sessionIds: ['s-a'] },
-        { id: 'ws-b', title: 'repo-b', path: '/Users/dev/repo-b', sessionIds: ['s-b'] },
-      ];
-      const eventsMap = {
-        's-a': makeSampleEvents(),
-        's-b': [
-          { seq: 0, type: 'turn/start', time: 10, data: { turn: 1 } },
-          { seq: 1, type: 'user/message', time: 11, data: { id: 'ub-1', content: [{ type: 'text', text: 'Check `api/client.ts`' }], source: { kind: 'user' } } },
-          { seq: 2, type: 'assistant/message', time: 12, data: { turn: 1, message: { id: 'mb-1', content: [{ type: 'text', text: 'Updated client.' }] } } },
-          { seq: 3, type: 'turn/end', time: 13, data: { turn: 1 } },
-        ],
-      };
-
-      const cand = await listMergeCandidates({
-        sessionQuery: {
-          async listSessions() {
-            return [
-              { header: { id: 's-a', cwd: '/Users/dev/repo-a', createdAt: 10 }, projections: { values: { title: 'A', sessionListMetadata: { blank: false } } } },
-              { header: { id: 's-b', cwd: '/Users/dev/repo-b', createdAt: 20 }, projections: { values: { title: 'B', sessionListMetadata: { blank: false } } } },
-            ];
-          },
-        },
-        workspaceRegistry: { archivedSessionIds: [], list: () => wsList },
-      });
-      assert.equal(cand.sessions.length, 2);
-      assert.equal(cand.workspaces.length, 2);
-
-      let promptSent = null;
-      const res = await executeMergeSessions(
-        {
-          sessionQuery: {
-            async observeSession(id) {
-              const cwd = id === 's-a' ? '/Users/dev/repo-a' : '/Users/dev/repo-b';
-              return { header: { id, cwd }, events: eventsMap[id], [Symbol.dispose]() {} };
-            },
-          },
-          sessionController: {
-            async create({ workspaceId }) { return { sessionId: `merged-in-${workspaceId}` }; },
-            async rename() {},
-            async prompt(req) { promptSent = req; return { accepted: true }; },
-          },
-          workspaceRegistry: { list: () => wsList },
-          dshHomePath: (...parts) => join(tempHome, ...parts),
-          maxInlineChars: 200, // Force overflow archive path test!
-          generateId: () => '12345678-aaaa-bbbb',
-        },
-        {
-          sessionIds: ['s-a', 's-b'],
-          targetWorkspaceId: 'ws-b',
-          delivery: 'send',
-          locale: 'en',
-        },
-      );
-
-      assert.equal(res.sessionId, 'merged-in-ws-b');
-      assert.equal(res.crossWorkspace, true);
-      assert.equal(res.delivery, 'send');
-      assert.ok(res.archivePath && res.archivePath.endsWith('merge-12345678.md'));
-      assert.ok(promptSent && promptSent.content[0].text.includes(res.archivePath));
-      const archivedText = await readFile(res.archivePath, 'utf8');
-      assert.ok(archivedText.includes('/Users/dev/repo-a/src/auth.ts'));
-      assert.ok(archivedText.includes('/Users/dev/repo-b/api/client.ts'));
-    } finally {
-      await rm(tempHome, { recursive: true, force: true });
-    }
-  });
-});
-
 describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
-  it('registers all 14 authenticated routes, respects feature flags, and validates locale meta', async () => {
+  it('registers all 11 authenticated routes, respects feature flags, and validates locale meta', async () => {
     assert.ok(Array.isArray(hostInject));
     assert.deepEqual(hostInject, ['sessionQuery']);
 
@@ -741,10 +615,13 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
       },
     });
 
-    apply(ctx, { features: { mergeSessions: false, purgeArchived: false } });
+    apply(ctx, { features: { importSession: false, purgeArchived: false } });
     assert.equal(routes.size, Object.keys(ROUTES).length);
-    assert.equal(routes.size, 14);
+    assert.equal(routes.size, 11);
     assert.ok(routes.has(ROUTES.UNARCHIVE));
+    assert.equal('MOVE' in ROUTES, false);
+    assert.equal('MERGE' in ROUTES, false);
+    assert.equal('MERGE_CANDIDATES' in ROUTES, false);
 
     // Verify unexpected host errors return sanitized internal error (not raw proxy/internal crash)
     const recallErr = await routes.get(ROUTES.RECALL).fetch(
@@ -768,14 +645,14 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
     );
     assert.equal(unarchiveDisabled.status, 403);
 
-    const mergeDisabled = await routes.get(ROUTES.MERGE).fetch(
-      new Request('http://localhost/api/dsh-session-kit/merge', {
+    const importDisabled = await routes.get(ROUTES.IMPORT).fetch(
+      new Request('http://localhost/api/dsh-session-kit/import', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionIds: ['a', 'b'], targetWorkspaceId: 'w1' }),
+        body: JSON.stringify({ content: 'hello', targetWorkspaceId: 'w1' }),
       }),
     );
-    assert.equal(mergeDisabled.status, 403);
+    assert.equal(importDisabled.status, 403);
 
     const badRewind = await createRewindHandler(ctx, normalizeConfig({}))(
       new Request('http://localhost/api', { method: 'POST', body: 'bad' }),
@@ -966,8 +843,6 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
       'session-kit.export',
       'session-kit.import',
       'session-kit.info',
-      'session-kit.merge',
-      'session-kit.move',
       'session-kit.root',
     ]);
 
@@ -981,7 +856,7 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
     assert.equal(sessionTools[0].separatorBefore, true);
     assert.deepEqual(
       Array.from(sessionTools[0].children, (c) => c.id),
-      ['merge', 'move', 'export', 'import', 'info', 'cleanup', 'delete'],
+      ['export', 'import', 'info', 'cleanup', 'delete'],
     );
     const deleteChild = sessionTools[0].children.find((c) => c.id === 'delete');
     assert.equal(deleteChild.danger, true);
@@ -989,7 +864,7 @@ describe('host routes & browser bundle (lib/index.js + lib/client.js)', () => {
 
     const wsTools = menuProviders.get('session-kit.workspace.tools').resolve({ workspaceId: 'ws-1' });
     assert.equal(wsTools.length, 1);
-    assert.deepEqual(Array.from(wsTools[0].children, (c) => c.id), ['ws-import', 'ws-merge', 'ws-cleanup']);
+    assert.deepEqual(Array.from(wsTools[0].children, (c) => c.id), ['ws-import', 'ws-cleanup']);
 
     await recallInjected.performRecall('session-orig', 'u-2', (k) => dicts.en[k]);
     assert.deepEqual(order, [

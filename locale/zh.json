@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "会话工具箱",
-    "description": "面向 DeepSeek Harness 的中英文会话工具箱：AI 回复原地回退、用户提问撤回编辑、跨工作区多会话合并（自动生成绝对路径文件映射表）、导出/导入 Markdown 与 JSON、跨工作区移动、详情与体积查看、永久删除及归档/空会话批量清理。"
+    "description": "面向 DeepSeek Harness 的中英文会话工具箱：AI 回复原地回退、用户提问撤回编辑、导出/导入 Markdown 与 JSON、详情与体积查看、永久删除及归档/空会话批量清理。"
   }
 }
